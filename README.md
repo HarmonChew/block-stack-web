@@ -9,9 +9,9 @@ pieces as you.
 - **Score Duel:** play until you top out and beat the bot's final score. If you
   top out first, the bot fast-forwards until it passes you or tops out.
 - **Solo:** endless play from any start level, with personal bests.
-- Five bots from Rookie to Fallgorithm (Experiment 012 at full strength), a
-  daily challenge, rematches on the same pieces, "watch this bot play", and
-  challenge links (`#c=<mode>.<level>.<bot>.<seed>`) to send a friend.
+- Five bots from Rookie to Fallgorithm (Experiment 030, the record agent, at level
+  18; Experiment 012 at level 9), a daily challenge, rematches on the same
+  pieces, "watch this bot play", and challenge links (`#c=<mode>.<level>.<bot>.<seed>`) to send a friend.
 
 Keyboard: arrows move and soft-drop, X or Up rotates right, Z rotates left, P
 pauses. In the menus, arrows move the cursor, Enter or X picks, and Esc or Z goes
@@ -63,7 +63,8 @@ Bots are data, so a stronger agent is a data release:
    library against the engine commit in `engine/VENDORED.md` (the steps are in
    `tools/make_bots.py`'s docstring).
 2. Edit `BOTS`, `FALLGORITHM_COMMIT` and the weights in `tools/make_bots.py`,
-   then run it (about 3 minutes on 24 cores for 1,000 games).
+   then run it (about 18 minutes on 32 cores for 1,000 games: the 100 Experiment 030
+   games take most of it).
 3. Run `npm run verify`. It must report that every game replays.
 4. Commit and push. Coolify rebuilds the site.
 
