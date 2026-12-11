@@ -5,6 +5,9 @@ import { type Bot, type BotIndex, loadBotGame, loadBots } from "./bots.ts";
 import { blockRain, reducedMotion, wipe } from "./fx.ts";
 import { ICONS } from "./icons.ts";
 import { bindTouch, held, suppressHeld } from "./input.ts";
+import { STATUS } from "./ai.ts";
+import { BRAINS, DEPTHS, LINE_CAPS, type LiveChoice, LiveSession, REACTIONS, RECORD_CHOICE, TAP_RATES,
+         isRecordFormat, resolve } from "./live-ai.ts";
 import { type Kind, Match, type Side } from "./match.ts";
 import { BLITZ_FRAMES, MODES, SPRINT_LINES } from "./modes.ts";
 import { guardMenu, pollMenuPad, setCursor, setNavScope } from "./nav.ts";
@@ -19,6 +22,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const FIRST_PIECE_DELAY = 96; // frames before the first piece appears (engine timing)
 const WATCH_SPEEDS = [1, 2, 4, 8];
 const SOLO_LEVELS = Array.from({ length: 20 }, (_, level) => level);
+const LIVE_LEVELS = [0, 9, 12, 15, 18, 19];
 // NES gravity: frames per row at each level, shown on the level select.
 const GRAVITY = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2];
 
@@ -29,15 +33,19 @@ interface Setup {
   seed: number;
 }
 
-type ScreenId = "title" | "challenged" | "menu" | "solo" | "vs-type" | "vs-bot" | "daily" | "arena";
-const SCREENS: ScreenId[] = ["title", "challenged", "menu", "solo", "vs-type", "vs-bot", "daily", "arena"];
+type ScreenId = "title" | "challenged" | "menu" | "solo" | "vs-type" | "vs-bot" | "daily" | "live" | "arena";
+const SCREENS: ScreenId[] = ["title", "challenged", "menu", "solo", "vs-type", "vs-bot", "daily", "live", "arena"];
 const PARENT: Partial<Record<ScreenId, ScreenId>> = {
-  challenged: "title", menu: "title", solo: "menu", "vs-type": "menu", "vs-bot": "vs-type", daily: "menu",
+  challenged: "title", menu: "title", solo: "menu", "vs-type": "menu", "vs-bot": "vs-type", daily: "menu", live: "menu",
 };
 
 let bots: BotIndex;
 let choice = { kind: "sprint" as Kind, level: 18, soloLevel: 9, bot: "pro" };
 let challenge: (Setup & { text: string }) | null = null;
+// Live AI: the session's start level and line cap, and the AI's hands (kept between games).
+let live = { level: 18, lineCap: 430 };
+let liveChoice: LiveChoice = { ...RECORD_CHOICE.d3v18 };
+let session: LiveSession | null = null;
 let screen: ScreenId = "title";
 let returnTo: ScreenId = "menu"; // the setup screen a match goes back to
 const remembered: Partial<Record<ScreenId, string>> = {}; // the cursor's last option per screen
@@ -54,7 +62,10 @@ function clock(frames: number): string {
 }
 const botById = (id: string) => bots.bots.find((bot) => bot.id === id)!;
 const isVersus = (kind: Kind) => kind === "sprint" || kind === "blitz" || kind === "duel";
-const modeName = (kind: Kind) => MODES.find((mode) => mode.id === kind)?.name ?? (kind === "solo" ? "Solo" : "Watch");
+const isWatching = (kind: Kind) => kind === "watch" || kind === "live";
+const LIVE_NAME = "Fallgorithm";
+const modeName = (kind: Kind) => MODES.find((mode) => mode.id === kind)?.name ??
+  (kind === "solo" ? "Solo" : kind === "live" ? "Live AI" : "Watch");
 const randomSeed = () => bots.seeds[Math.floor(Math.random() * bots.seeds.length)];
 const today = () => Math.floor(Date.now() / 86_400_000);
 
@@ -80,6 +91,7 @@ function screenLevel(id: ScreenId): number {
   if (id === "solo") return choice.soloLevel;
   if (id === "vs-type" || id === "vs-bot") return choice.level;
   if (id === "daily") return dailySetup().level;
+  if (id === "live") return live.level;
   if (id === "challenged" && challenge) return challenge.level;
   if (id === "arena" && match) return (match.you ?? match.bot)!.game.view().level;
   if (id === "title") return logo.paletteLevel;
@@ -125,7 +137,7 @@ async function go(id: ScreenId, how: "forward" | "back" | "wipe" = "forward", be
 function goBack(): void {
   if (screen === "arena") {
     if (paused) setPaused(false);
-    else if (match?.result) toMenu();
+    else if (match?.result || match?.kind === "live") toMenu();
     return;
   }
   const parent = PARENT[screen];
@@ -141,6 +153,7 @@ function renderScreen(id: ScreenId): void {
   else if (id === "vs-bot") renderBots();
   else if (id === "daily") renderDaily();
   else if (id === "challenged") renderChallenge();
+  else if (id === "live") renderLive();
 }
 
 // Title: the logo builds itself, then the palette cycles until START.
@@ -382,6 +395,161 @@ function renderChallenge(): void {
     `level ${challenge.level}, seed #${challenge.seed}. Same pieces they had.`;
 }
 
+// Live AI: the session screen (start level, line cap). The AI's own settings are on the
+// match screen, where they can change while it plays.
+function renderLive(): void {
+  const segments = (id: string, values: number[], current: number, label: (value: number) => string,
+                    pick: (value: number) => void) => {
+    $(id).replaceChildren(...values.map((value) => {
+      const element = option(`${id}-${value}`, label(value), () => {
+        pick(value);
+        renderLive();
+        setCursor($("live").querySelector(`[data-key="${id}-${value}"]`));
+      }, "segment");
+      element.classList.remove("option");
+      element.classList.toggle("on", value === current);
+      element.setAttribute("aria-pressed", String(value === current));
+      return element;
+    }));
+  };
+  segments("live-levels", LIVE_LEVELS, live.level, String, (level) => {
+    live.level = level;
+    applyPalette(document.documentElement, level);
+  });
+  segments("live-caps", LINE_CAPS, live.lineCap, (cap) => (cap ? String(cap) : "ENDLESS"), (cap) => { live.lineCap = cap; });
+  $("live-note").textContent = live.level === 18 && live.lineCap === 430
+    ? "Level 18 to a 430-line cap is the benchmark format the records were set in."
+    : "The networks were trained on level-18 starts to a 430-line cap; other setups are for fun, not records.";
+  remembered.live ??= "live-start";
+}
+
+function startLive(): void {
+  void start({ kind: "live", level: live.level, bot: "", seed: 1 + Math.floor(Math.random() * 65535) });
+}
+
+const hz = (rate: number) => `${rate} HZ`;
+const stepIn = <T>(values: T[], current: T, by: number): T =>
+  values[Math.max(0, Math.min(values.length - 1, values.indexOf(current) + by))];
+
+/** The Live AI control panel beside the board: every control applies from the next piece. */
+function livePanel(): HTMLElement {
+  const root = document.createElement("div");
+  root.id = "live-panel";
+  root.className = "frame live-panel";
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "Live AI settings");
+  renderLivePanel(root);
+  return root;
+}
+
+function renderLivePanel(root: HTMLElement = $("live-panel")): void {
+  const keep = root.querySelector<HTMLElement>("[data-nav].cur")?.dataset.key;
+  const change = (next: Partial<LiveChoice>) => {
+    liveChoice = { ...liveChoice, ...next };
+    session?.configure(resolve(liveChoice, live.lineCap));
+    renderLivePanel();
+  };
+  const stepper = (key: string, label: string, value: string, down: () => void, up: () => void) => {
+    const row = document.createElement("div");
+    row.className = "live-row";
+    row.innerHTML = `<span class="label">${label}</span>`;
+    const minus = option(`${key}-`, "−", down, "segment step");
+    const plus = option(`${key}+`, "+", up, "segment step");
+    for (const element of [minus, plus]) element.classList.remove("option");
+    minus.setAttribute("aria-label", `${label} down`);
+    plus.setAttribute("aria-label", `${label} up`);
+    const shown = document.createElement("b");
+    shown.className = "live-value";
+    shown.textContent = value;
+    const group = document.createElement("div");
+    group.className = "segments";
+    group.append(minus, shown, plus);
+    row.append(group);
+    return row;
+  };
+  const choices = <T>(key: string, label: string, items: { id: T; name: string }[], current: T, pick: (id: T) => void) => {
+    const row = document.createElement("div");
+    row.className = "live-row";
+    row.innerHTML = `<span class="label">${label}</span>`;
+    const group = document.createElement("div");
+    group.className = "segments";
+    group.append(...items.map((item) => {
+      const element = option(`${key}-${item.name}`, item.name, () => pick(item.id), "segment");
+      element.classList.remove("option");
+      element.classList.toggle("on", item.id === current);
+      element.setAttribute("aria-pressed", String(item.id === current));
+      return element;
+    }));
+    row.append(group);
+    return row;
+  };
+  const c = liveChoice;
+  const settings = resolve(c, live.lineCap);
+  root.replaceChildren();
+  const head = document.createElement("h3");
+  head.className = "label live-head";
+  head.textContent = "LIVE AI SETTINGS";
+  const presets = document.createElement("div");
+  presets.className = "segments presets";
+  presets.append(...(["v36", "d3v18"] as const).map((brain) => {
+    const element = option(`preset-${brain}`, brain === "v36" ? "20 HZ RECORD" : "30 HZ RECORD",
+      () => change({ ...RECORD_CHOICE[brain] }), "segment");
+    element.classList.remove("option");
+    const on = isRecordFormat(settings, live.level) && settings.brain === brain;
+    element.classList.toggle("on", on);
+    element.setAttribute("aria-pressed", String(on));
+    return element;
+  }));
+  root.append(
+    head,
+    stepper("tap", "TAPS", `${hz(c.tapHz)} · ${settings.interval}F`,
+      () => change({ tapHz: stepIn(TAP_RATES, c.tapHz, -1) }), () => change({ tapHz: stepIn(TAP_RATES, c.tapHz, 1) })),
+    stepper("react", "REACTION", c.reactionMs ? `${c.reactionMs} MS · ${settings.reaction}F` : "INSTANT",
+      () => change({ reactionMs: stepIn(REACTIONS, c.reactionMs, -1) }),
+      () => change({ reactionMs: stepIn(REACTIONS, c.reactionMs, 1) })),
+    choices("depth", "SEARCH", DEPTHS.map((d) => ({ id: d.depth, name: d.name })), c.depth, (depth) => change({ depth })),
+    choices("brain", "NETWORKS", BRAINS, c.brain, (brain) => change({ brain })),
+    presets,
+  );
+  const readout = document.createElement("p");
+  readout.id = "live-readout";
+  readout.className = "detail hot live-readout";
+  readout.setAttribute("aria-live", "polite");
+  const note = document.createElement("p");
+  note.className = "detail muted live-note";
+  const depth = DEPTHS.find((d) => d.depth === c.depth)!;
+  note.textContent = `${depth.about} Networks: ${settings.brain}` +
+    `${c.brain === "auto" ? " (auto)" : ""}. ` + (isRecordFormat(settings, live.level)
+      ? `Record format: this is ${settings.brain} exactly as benchmarked.`
+      : `Off-benchmark: ${settings.brain} was trained at ${settings.brain === "v36" ? "20" : "30"} Hz, 300 ms, from level 18.`);
+  root.append(readout, note);
+  readoutShown = ""; // the readout element is new: fill it on the next frame
+  if (keep) {
+    const again = root.querySelector<HTMLElement>(`[data-key="${CSS.escape(keep)}"]`);
+    if (again && root.isConnected) setCursor(again);
+  }
+}
+
+let readoutShown = "";
+function updateLiveReadout(m: Match): void {
+  if (!session) return;
+  const on = session.playing(m.frame);
+  let text: string;
+  if (session.status === STATUS.failed) text = `AI STOPPED: ${session.error || "search failed"}`;
+  else if (m.waiting && m.frame > 0) text = "THINKING...";
+  else if (!on) text = "LOADING NETWORKS...";
+  else {
+    const depth = DEPTHS.find((d) => d.depth === on.info.depth)!.name;
+    text = `${Math.round(on.ms)} MS THIS PIECE · ${depth} · ${on.info.brain.toUpperCase()}`;
+  }
+  if (session.pending(m.frame)) text += " · CHANGE ON NEXT PIECE";
+  if (text !== readoutShown) {
+    readoutShown = text;
+    const element = document.getElementById("live-readout");
+    if (element) element.textContent = text;
+  }
+}
+
 // ------------------------------------------------------------------ the match screen
 
 interface Panel {
@@ -448,26 +616,43 @@ async function start(next: Setup): Promise<void> {
   if (wiping) return;
   const token = ++starting;
   unlockAudio();
-  const bot = next.kind === "solo" ? null : botById(next.bot);
+  const isLive = next.kind === "live";
+  const bot = next.kind === "solo" || isLive ? null : botById(next.bot);
+  const botName = isLive ? LIVE_NAME : bot?.name;
   let created: Match;
+  let liveSession: LiveSession | null = null;
   try {
-    const inputs = bot ? await loadBotGame(next.level, bot.id, next.seed) : null;
-    created = await Match.create(next.kind, next.level, next.seed, inputs, bot?.name);
+    if (isLive) {
+      $("live-start").textContent = "LOADING...";
+      liveSession = new LiveSession(next.level, next.seed, resolve(liveChoice, live.lineCap));
+      await liveSession.start();
+      created = await Match.create("live", next.level, next.seed, liveSession.feed, botName);
+    } else {
+      const inputs = bot ? await loadBotGame(next.level, bot.id, next.seed) : null;
+      created = await Match.create(next.kind, next.level, next.seed, inputs, botName);
+    }
   } catch {
+    liveSession?.close();
     if (token === starting) {
-      toast(bot ? `Couldn't load ${bot.name}'s game. Check your connection and try again.`
-                : "Couldn't start the game. Reload the page and try again.");
+      toast(isLive ? "Couldn't start the live AI. Check your connection and try again."
+        : bot ? `Couldn't load ${bot.name}'s game. Check your connection and try again.`
+          : "Couldn't start the game. Reload the page and try again.");
     }
     return;
+  } finally {
+    if (isLive) $("live-start").textContent = "START";
   }
   if (token !== starting || wiping) {
     created.destroy();
+    liveSession?.close();
     return;
   }
   if (screen !== "arena") returnTo = screen === "challenged" ? "menu" : screen;
   await go("arena", "wipe", () => {
-    match?.destroy();
+    endMatch();
     match = created;
+    session = liveSession;
+    readoutShown = "";
     setup = next;
     paused = false;
     shown = false;
@@ -475,22 +660,25 @@ async function start(next: Setup): Promise<void> {
     watchSpeed = 0;
     leadShown = "";
     panels = {
-      you: next.kind === "watch" ? null : panel("You", "you", next.level),
-      bot: bot ? panel(bot.name, next.kind === "watch" ? "you" : "them", next.level) : null,
+      you: isWatching(next.kind) ? null : panel("You", "you", next.level),
+      bot: botName && (bot || isLive) ? panel(isLive ? `${botName} live` : botName, isWatching(next.kind) ? "you" : "them", next.level) : null,
     };
     const boards = $("boards");
     boards.replaceChildren(...[panels.you, panels.bot].filter((p) => p).map((p) => p!.root));
+    if (isLive) boards.append(livePanel());
     boards.classList.toggle("single", !panels.you || !panels.bot);
+    boards.classList.toggle("live", isLive);
     $("status-title").textContent = next.kind === "watch"
       ? `Watching ${bot!.name} · level ${next.level} · seed #${next.seed}`
-      : `${modeName(next.kind)}${bot ? ` vs ${bot.name}` : ""} · level ${next.level}${bot ? ` · seed #${next.seed}` : ""}`;
+      : isLive ? `Live AI · level ${next.level} · ${live.lineCap ? `${live.lineCap} lines` : "endless"} · seed #${next.seed}`
+        : `${modeName(next.kind)}${bot ? ` vs ${bot.name}` : ""} · level ${next.level}${bot ? ` · seed #${next.seed}` : ""}`;
     $("status-main").textContent = "";
     $("lead").innerHTML = "<i></i>".repeat(20);
     $("lead").hidden = !(panels.you && panels.bot);
-    $("speed").hidden = next.kind !== "watch";
+    $("speed").hidden = !isWatching(next.kind);
     $("speed").textContent = "1×";
     $("pause").hidden = next.kind === "watch";
-    $("touch").hidden = next.kind === "watch";
+    $("touch").hidden = isWatching(next.kind);
     $("overlay").hidden = true;
     showPauseIcon();
     suppressHeld(); // the key that picked START is not the first move
@@ -507,11 +695,18 @@ function toast(text: string): void {
   toastTimer = window.setTimeout(() => { element.hidden = true; }, 4500);
 }
 
+/** Ends the match on screen (and its live AI, if any). */
+function endMatch(): void {
+  match?.destroy();
+  match = null;
+  session?.close();
+  session = null;
+}
+
 function toMenu(): void {
   starting++;
   void go(returnTo, "wipe", () => {
-    match?.destroy();
-    match = null;
+    endMatch();
     $("overlay").hidden = true;
   });
 }
@@ -677,6 +872,7 @@ function drawStatus(you: View | null, bot: View | null): void {
     const word = lead === 0 ? "EVEN" : `${score(Math.abs(lead))} ${lead > 0 ? "AHEAD" : "BEHIND"}`;
     html += leadWord(lead, word);
   }
+  if (m.kind === "live" && m.waiting && m.frame > 0) html += `<span class="hot">· THINKING</span>`;
   if (main.innerHTML !== html) main.innerHTML = html;
 
   // The lead meter: up to ten segments either side of the centre.
@@ -716,7 +912,7 @@ function drawStatus(you: View | null, bot: View | null): void {
     setOverlay(panels.bot, m.bot.out ? (m.bot.game.over ? "TOPPED<br>OUT" : "LINE<br>CAP") : "", m.bot.out ? "show out" : "");
   }
   // Once you are out, the bot plays on fast until the result is decided.
-  const finishing = m.botOnly && m.kind !== "watch" && m.kind !== "solo";
+  const finishing = m.botOnly && isVersus(m.kind);
   const overlay = $("overlay");
   if (finishing && overlay.hidden) {
     overlay.hidden = false;
@@ -749,11 +945,11 @@ function showResult(): void {
   const result = m.result!;
   const you = m.you?.game.view();
   const bot = m.bot?.game.view();
-  const opponent = s.kind === "solo" ? null : botById(s.bot);
+  const opponent = s.kind === "solo" ? null : s.kind === "live" ? { name: LIVE_NAME } : botById(s.bot);
   const sprint = m.kind === "sprint";
   const best = !you ? null : sprint ? m.you!.sprintFrame || null : you.score;
   let improved = false;
-  if (m.kind !== "watch") {
+  if (!isWatching(m.kind)) {
     improved = saveRecord(recordKey(m.kind, s.level, s.kind === "solo" ? null : s.bot), result.winner, best, sprint);
     const daily = dailySetup();
     if (daily.kind === s.kind && daily.level === s.level && daily.bot === s.bot && daily.seed === s.seed) {
@@ -761,7 +957,7 @@ function showResult(): void {
     }
   }
   const title = result.winner === "you" ? "YOU WIN!" : result.winner === "bot" ? `${opponent!.name.toUpperCase()} WINS`
-    : result.winner === "tie" ? "TIE!" : m.kind === "watch" ? `${opponent!.name.toUpperCase()}'S GAME` : "GAME OVER";
+    : result.winner === "tie" ? "TIE!" : isWatching(m.kind) ? `${opponent!.name.toUpperCase()}'S GAME` : "GAME OVER";
   if (result.winner === "you") {
     sfx.win();
     blockRain(palette((you ?? bot)!.level));
@@ -798,6 +994,10 @@ function showResult(): void {
   const list = overlay.querySelector(".options")!;
   if (m.kind === "watch") {
     list.append(option("another", "<b>WATCH ANOTHER</b>", () => void start({ ...s, seed: randomSeed() })));
+  } else if (m.kind === "live") {
+    list.append(option("again", "<b>SAME PIECES</b><small>Replay this seed live</small>", () => void start({ ...s })));
+    list.append(option("another", "<b>NEW GAME</b><small>New pieces</small>",
+      () => void start({ ...s, seed: 1 + Math.floor(Math.random() * 65535) })));
   } else {
     list.append(option("rematch", "<b>REMATCH</b><small>Same pieces</small>", () => void start({ ...s })));
     list.append(option("new", "<b>NEW GAME</b><small>New pieces</small>",
@@ -839,18 +1039,27 @@ function frame(now: number): void {
   }
   if (!match || screen !== "arena") return;
   if (!paused && !match.result) {
-    const speed = match.kind === "watch" ? WATCH_SPEEDS[watchSpeed] : match.botOnly ? 6 : 1;
+    const speed = isWatching(match.kind) ? WATCH_SPEEDS[watchSpeed] : match.botOnly ? 6 : 1;
     accumulator += elapsed * FPS * speed;
     const steps = Math.floor(accumulator);
     accumulator -= steps;
     const input = held();
-    for (let i = 0; i < steps && !match.result; i++) step(match, input);
+    for (let i = 0; i < steps && !match.result; i++) {
+      session?.pump(match.frame);
+      if (match.waiting) {
+        accumulator = 0; // the AI is thinking: hold the board, do not race to catch up
+        break;
+      }
+      step(match, input);
+    }
+    session?.pump(match.frame);
     react(match.you, panels.you, true);
     react(match.bot, panels.bot, false);
   }
   const you = drawPanel(panels.you, match.you, elapsed);
   const bot = drawPanel(panels.bot, match.bot, elapsed);
   drawStatus(you, bot);
+  if (match.kind === "live") updateLiveReadout(match);
   if (match.result && !shown) showResult();
 }
 
@@ -860,7 +1069,8 @@ function wire(): void {
   setNavScope(() => {
     if (screen === "arena") {
       const overlay = $("overlay");
-      return overlay.hidden || !overlay.querySelector("[data-nav]") ? null : overlay;
+      if (!overlay.hidden && overlay.querySelector("[data-nav]")) return overlay;
+      return match?.kind === "live" ? document.getElementById("live-panel") : null;
     }
     return $(screen);
   }, goBack, () => {
@@ -902,7 +1112,11 @@ function wire(): void {
     sfx.menuSelect();
     void start(dailySetup());
   });
-  for (const id of ["vs-start", "vs-watch", "daily-start", "accept", "decline", "press-start"]) $(id).dataset.key = id;
+  $("live-start").addEventListener("click", () => {
+    sfx.menuSelect();
+    startLive();
+  });
+  for (const id of ["vs-start", "vs-watch", "daily-start", "live-start", "accept", "decline", "press-start"]) $(id).dataset.key = id;
 
   $("back").innerHTML = ICONS.back;
   $("back").addEventListener("click", goBack);
@@ -943,7 +1157,13 @@ function wire(): void {
       return;
     }
     if (!match || screen !== "arena" || match.result || event.defaultPrevented) return;
-    if (match.kind === "watch" && event.code === "Escape") {
+    if (match.kind === "live") {
+      // The settings panel takes arrows, Enter and Esc (nav.ts); P pauses.
+      if (event.code === "KeyP") {
+        setPaused(!paused);
+        event.preventDefault();
+      }
+    } else if (match.kind === "watch" && event.code === "Escape") {
       toMenu();
     } else if (event.code === "KeyP" || ((event.code === "Escape" || event.code === "Enter") && !paused)) {
       setPaused(!paused);

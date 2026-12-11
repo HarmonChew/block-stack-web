@@ -42,6 +42,9 @@
           <button id="menu-daily" class="option big" type="button" data-nav data-go="daily">
             <b>DAILY</b><small></small>
           </button>
+          <button class="option big" type="button" data-nav data-go="live">
+            <b>LIVE AI</b><small>Watch Fallgorithm think. Change its hands mid-game.</small>
+          </button>
         </nav>
         <div id="controls" class="controls" aria-label="Controls"></div>
       </section>
@@ -97,6 +100,27 @@
           <p id="daily-status" class="detail hot"></p>
           <div class="choices">
             <button id="daily-start" class="option big primary" type="button" data-nav>START</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="live" class="screen" hidden aria-labelledby="live-head">
+        <h2 id="live-head" class="plate">LIVE AI</h2>
+        <div class="frame card-body live-setup">
+          <p class="detail">Fallgorithm's record agents play live in your browser: the same search and
+            networks that set its records, not a recording. Change its tap speed, reaction time,
+            search depth and networks while it plays.</p>
+          <div class="level-pick" role="group" aria-label="Start level">
+            <span class="label">LEVEL</span>
+            <div id="live-levels" class="segments"></div>
+          </div>
+          <div class="level-pick" role="group" aria-label="Line cap">
+            <span class="label">LINES</span>
+            <div id="live-caps" class="segments"></div>
+          </div>
+          <p id="live-note" class="detail muted"></p>
+          <div class="choices">
+            <button id="live-start" class="option big primary" type="button" data-nav>START</button>
           </div>
         </div>
       </section>

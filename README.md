@@ -9,9 +9,17 @@ pieces as you.
 - **Score Duel:** play until you top out and beat the bot's final score. If you
   top out first, the bot fast-forwards until it passes you or tops out.
 - **Solo:** endless play from any start level, with personal bests.
-- Five bots from Rookie to Fallgorithm (Experiment 030, the record agent, at level
-  18; Experiment 012 at level 9), a daily challenge, rematches on the same
+- **Live AI:** Fallgorithm's record agents playing live in the browser, not a
+  recording. Change its tap speed (6-30 Hz, the NES intervals), reaction time
+  (instant to 700 ms), search depth (fast, real-time, record) and networks (`v36`,
+  `d3v18`, or auto) while it plays; each change applies from the next piece it
+  decides. Start level, a 430-line cap or endless, pause and 1-8x playback.
+- Five bots from Rookie to Fallgorithm, a daily challenge, rematches on the same
   pieces, "watch this bot play", and challenge links (`#c=<mode>.<level>.<bot>.<seed>`) to send a friend.
+  At level 18 the two strongest bots are fallgorithm's final record agents on
+  their own formats: Master is `v36` (20 Hz / 300 ms, Experiment 036) and
+  Fallgorithm is `d3v18` (30 Hz / 300 ms, Experiment 041). At level 9 they and the
+  others are Experiment 012's agent with a handicap.
 
 Keyboard: arrows move and soft-drop, X or Up rotates right, Z rotates left, P
 pauses. In the menus, arrows move the cursor, Enter or X picks, and Esc or Z goes
@@ -40,6 +48,16 @@ Everything runs in the browser. The server only serves static files.
   per frame, gzipped, about 2 KB). The browser feeds it into a second engine
   frame by frame. However strong or slow the AI gets, the web app does the same
   amount of work.
+- **Live AI** is the one mode that runs the AI itself. `wasm/ai.cpp` (the engine
+  plus fallgorithm's search, vendored in `ai/`, see `ai/VENDORED.md`) is built by
+  `wasm/build-ai.sh` into `src/engine/ai.mjs`, which a Web Worker
+  (`src/ai-worker.ts`) loads with the five networks in `public/ai/` (1.8 MB,
+  fetched only when Live AI starts). The worker plays a piece at a time, one piece
+  ahead of the screen, and the page replays its inputs on its own engine like a
+  recording (`src/live-ai.ts`). At the record settings it plays the native record
+  agents' games input for input (`npm run ai-parity`). The record search costs a
+  few hundred milliseconds a piece, so past level 29 it can fall behind real time;
+  the board then waits and the screen says THINKING.
 - `public/bots/index.json` lists the bots, seeds and each game's final score and
   state hash. `public/bots/stats.json` holds the typical times and scores shown
   on the menu.
@@ -53,6 +71,8 @@ npm test           # match rules, against real bot recordings
 npm run verify     # replays all 1,000 bot games; checks every final state hash
 npm run build      # type-check and bundle into dist/
 npm run wasm       # rebuild the engine (local emcc, or Docker emscripten/emsdk:4.0.15)
+npm run wasm:ai    # rebuild the live AI (same toolchain)
+npm run ai-parity  # live AI vs stored native record games, minutes a game (args: fixture indices)
 ```
 
 ## Updating the bots when Fallgorithm improves
@@ -63,7 +83,7 @@ Bots are data, so a stronger agent is a data release:
    library against the engine commit in `engine/VENDORED.md` (the steps are in
    `tools/make_bots.py`'s docstring).
 2. Edit `BOTS`, `FALLGORITHM_COMMIT` and the weights in `tools/make_bots.py`,
-   then run it (about 18 minutes on 32 cores for 1,000 games: the 100 Experiment 030
+   then run it (about 40 minutes on 28 processes for 1,000 games: the 200 record-agent
    games take most of it).
 3. Run `npm run verify`. It must report that every game replays.
 4. Commit and push. Coolify rebuilds the site.

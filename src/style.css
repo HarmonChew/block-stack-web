@@ -594,3 +594,32 @@ kbd .px-icon { width: calc(var(--px) * 3); }
   .band { transition: none; }
   .result .best { animation: none; }
 }
+
+/* ---------------------------------------------------------------- live AI */
+
+.live-setup { gap: 16px; }
+.live-setup .segments { flex-wrap: wrap; }
+.live-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  width: min(100%, 400px);
+  align-self: flex-start;
+}
+.live-head { color: var(--pb); }
+.live-row { display: flex; flex-direction: column; gap: 6px; }
+.live-row .segments, .live-panel .presets { flex-wrap: wrap; gap: 6px; }
+.live-panel .segment { padding: 6px 9px; font-size: var(--t-xs); }
+.live-panel .segment.step { min-width: 32px; font-size: var(--t-s); }
+.live-value { font-weight: 400; display: flex; align-items: center; justify-content: center; min-width: 13ch;
+  font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.live-readout { min-height: 3.8em; font-size: var(--t-xs); }
+.live-note { font-size: var(--t-xs); }
+
+@media (max-width: 720px) {
+  .boards.live { grid-template-areas: "ylines yside" "ywell yside" "panel panel"; grid-template-rows: auto auto auto; }
+  .boards.live .live-panel { grid-area: panel; width: 100%; padding: 12px; gap: 8px; }
+  .boards.live .player.you { --cell: min(calc((100dvh - 420px) / 20), 5.6vw); }
+  .live-readout { min-height: 0; }
+}

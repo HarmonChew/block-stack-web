@@ -69,3 +69,23 @@ test("solo ends when the player tops out", async () => {
   assert.ok(match.you!.out);
   assert.equal(match.result!.reason, "Game over");
 });
+
+test("a live feed holds the bot at its end until more input arrives", async () => {
+  const all = inputs(18, "pro");
+  const feed = { length: 500, done: false, at: (frame: number) => all[frame] };
+  const match = await Match.create("live", 18, seed, feed, "Live");
+  for (let i = 0; i < 600; i++) match.step(0);
+  assert.equal(match.frame, 500);
+  assert.ok(match.waiting && !match.result);
+  feed.length = all.length;
+  feed.done = true;
+  play(match);
+  assert.equal(match.bot!.game.view().hash, recorded(18, "pro").hash);
+  assert.equal(match.result!.winner, null);
+  assert.equal(match.you, null);
+});
+
+test("only Live AI takes a feed that is still growing", async () => {
+  const feed = { length: 0, done: false, at: () => 0 };
+  await assert.rejects(Match.create("watch", 18, seed, feed));
+});

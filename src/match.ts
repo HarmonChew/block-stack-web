@@ -1,13 +1,26 @@
-// One match: a human game and/or a recorded bot game on the same seed, stepped
-// one frame at a time, with each mode's win rule.
+// One match: a human game and/or a bot game on the same seed, stepped one frame at a
+// time, with each mode's win rule. The bot's input is a recording, or (Live AI) a feed
+// the AI worker fills a piece at a time.
 import { EV_LINES, Game, loadEngine } from "./engine.ts";
 import { BLITZ_FRAMES, SPRINT_LINES, type ModeId } from "./modes.ts";
 
-export type Kind = ModeId | "solo" | "watch";
+export type Kind = ModeId | "solo" | "watch" | "live";
+
+/** The bot's controller input, one mask per frame. A recording is complete from the
+ * start; a live feed grows, and the bot waits at its end until more arrives. */
+export interface BotFeed {
+  readonly length: number;
+  at(frame: number): number;
+  readonly done: boolean; // no more frames will come
+}
+
+export function recording(inputs: Uint8Array): BotFeed {
+  return { length: inputs.length, at: (frame) => inputs[frame], done: true };
+}
 export type Winner = "you" | "bot" | "tie";
 
 export interface Result {
-  winner: Winner | null; // null in solo and watch
+  winner: Winner | null; // null in solo, watch and live
   reason: string;
 }
 
@@ -30,24 +43,32 @@ export class Match {
   readonly you: Side | null;
   readonly bot: Side | null;
   readonly kind: Kind;
-  private readonly botInputs: Uint8Array | null;
+  private readonly feed: BotFeed | null;
   private readonly botName: string;
 
   private constructor(kind: Kind, you: Game | null, bot: Game | null,
-                      botInputs: Uint8Array | null, botName: string) {
+                      feed: BotFeed | null, botName: string) {
     this.kind = kind;
     this.you = you ? side(you) : null;
     this.bot = bot ? side(bot) : null;
-    this.botInputs = botInputs;
+    this.feed = feed;
     this.botName = botName;
   }
 
   static async create(kind: Kind, level: number, seed: number,
-                      botInputs: Uint8Array | null, botName = "The bot"): Promise<Match> {
+                      bot: Uint8Array | BotFeed | null, botName = "The bot"): Promise<Match> {
     const mod = await loadEngine();
-    const you = kind === "watch" ? null : new Game(mod, level, seed);
-    const bot = botInputs ? new Game(mod, level, seed) : null;
-    return new Match(kind, you, bot, botInputs, botName);
+    const feed = bot instanceof Uint8Array ? recording(bot) : bot;
+    if (feed && !feed.done && kind !== "live") throw new Error("only Live AI plays a live feed");
+    const you = kind === "watch" || kind === "live" ? null : new Game(mod, level, seed);
+    const botGame = feed ? new Game(mod, level, seed) : null;
+    return new Match(kind, you, botGame, feed, botName);
+  }
+
+  /** True while a live bot is waiting for the AI's next piece. */
+  get waiting(): boolean {
+    const feed = this.feed;
+    return !this.result && !!feed && !!this.bot && !this.bot.out && !feed.done && this.frame >= feed.length;
   }
 
   /** True once the human is out but the bot still has to finish the match. */
@@ -57,14 +78,15 @@ export class Match {
 
   /** Advances one frame; `input` is the human's held buttons. */
   step(input: number): void {
-    if (this.result) return;
+    if (this.result || this.waiting) return;
     const timeUp = this.kind === "blitz" && this.frame >= BLITZ_FRAMES;
     if (!timeUp) {
       const frame = this.frame;
       if (this.you && !this.you.out) this.advance(this.you, input);
       if (this.bot && !this.bot.out) {
-        if (frame < this.botInputs!.length) this.advance(this.bot, this.botInputs![frame]);
-        if (frame + 1 >= this.botInputs!.length && !this.bot.out) {
+        const feed = this.feed!;
+        if (frame < feed.length) this.advance(this.bot, feed.at(frame));
+        if (feed.done && frame + 1 >= feed.length && !this.bot.out) {
           this.bot.out = true;
           this.bot.outFrame = frame + 1;
         }
@@ -76,7 +98,7 @@ export class Match {
 
   /** Runs the match to its end without waiting (the human must already be out). */
   finish(): void {
-    while (!this.result) this.step(0);
+    while (!this.result && !this.waiting) this.step(0);
   }
 
   destroy(): void {
@@ -100,7 +122,7 @@ export class Match {
     const bot = this.bot;
     const name = this.botName;
     if (this.kind === "solo") return you!.out ? { winner: null, reason: "Game over" } : null;
-    if (this.kind === "watch") return bot!.out ? { winner: null, reason: `${name} is done` } : null;
+    if (this.kind === "watch" || this.kind === "live") return bot!.out ? { winner: null, reason: `${name} is done` } : null;
     if (!you || !bot) return null;
 
     if (this.kind === "sprint") {

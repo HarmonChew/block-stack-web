@@ -1,0 +1,56 @@
+{
+ "about": "Stored native record games (012's held-out seeds) that the WebAssembly AI must replay exactly at the record settings: npm run ai-parity.",
+ "games": [
+  {
+   "brain": "v36",
+   "seed": 61737,
+   "score": 1651380,
+   "lines": 331,
+   "frames": 39552,
+   "hash": "b041be183851a484",
+   "source": "fallgorithm experiments/036-20hz-full-reteach/games/heldout-v36.json.gz"
+  },
+  {
+   "brain": "v36",
+   "seed": 24534,
+   "score": 1928300,
+   "lines": 335,
+   "frames": 39648,
+   "hash": "8bda781217067644",
+   "source": "fallgorithm experiments/036-20hz-full-reteach/games/heldout-v36.json.gz"
+  },
+  {
+   "brain": "v36",
+   "seed": 27806,
+   "score": 2113720,
+   "lines": 334,
+   "frames": 39414,
+   "hash": "9fc02595eb091d55",
+   "source": "fallgorithm experiments/036-20hz-full-reteach/games/heldout-v36.json.gz"
+  },
+  {
+   "brain": "d3v18",
+   "seed": 10636,
+   "score": 2131640,
+   "lines": 365,
+   "hash": "bc2a6aebecc7d139",
+   "source": "fallgorithm runs/041eval/heldout-d3v18.jsonl (041's held-out record run)"
+  },
+  {
+   "brain": "d3v18",
+   "seed": 16318,
+   "score": 2028540,
+   "lines": 363,
+   "hash": "1ff3d1e2a3390670",
+   "source": "fallgorithm runs/041eval/heldout-d3v18.jsonl (041's held-out record run)"
+  },
+  {
+   "brain": "d3v18",
+   "seed": 24534,
+   "score": 2121880,
+   "lines": 358,
+   "hash": "e3efd6756d0ada5e",
+   "source": "fallgorithm runs/041eval/heldout-d3v18.jsonl (041's held-out record run)"
+  }
+ ]
+}
