@@ -19,7 +19,12 @@
 #include <emscripten/emscripten.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 using namespace fallgorithm;
@@ -188,6 +193,93 @@ private:
     std::vector<std::uint8_t> masks_;
 };
 
+// Test B: a pool of threads, each with its own searcher copied from the agent's. The
+// calling thread works too. Helpers are recopied after the agent's searcher changes.
+class ThreadPool : public SearchPool {
+public:
+    explicit ThreadPool(int threads) : threads_(threads) {
+        for (int id = 1; id < threads_; ++id) {
+            workers_.emplace_back([this, id] { loop(id); });
+        }
+    }
+    ~ThreadPool() override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            generation_ += 1;
+        }
+        wake_.notify_all();
+        for (auto& worker : workers_) worker.join();
+    }
+    void reset() { stale_ = true; }
+
+    void run(const NetSearcher& master, int n,
+             const std::function<void(NetSearcher&, int)>& task) override {
+        if (stale_) {
+            helpers_.clear();
+            for (int id = 0; id < threads_; ++id) {
+                helpers_.push_back(master);
+                helpers_.back().set_pool(nullptr);
+            }
+            stale_ = false;
+        }
+        for (auto& helper : helpers_) helper.follow(master);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_ = &task;
+            count_.store(n);
+            next_.store(0);
+            done_ = 0;
+            generation_ += 1;
+        }
+        wake_.notify_all();
+        work(0);
+        std::unique_lock<std::mutex> lock(mutex_);
+        finished_.wait(lock, [this] { return done_ == count_; });
+        task_ = nullptr;
+    }
+
+private:
+    void work(int id) {
+        int finished = 0;
+        for (int i = next_.fetch_add(1); i < count_; i = next_.fetch_add(1)) {
+            (*task_)(helpers_[id], i);
+            finished += 1;
+        }
+        if (finished) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            done_ += finished;
+            if (done_ == count_) finished_.notify_all();
+        }
+    }
+    void loop(int id) {
+        long long seen = 0;
+        while (true) {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [&] { return generation_ != seen; });
+                seen = generation_;
+                if (stopping_) return;
+                if (!task_) continue;
+            }
+            work(id);
+        }
+    }
+
+    int threads_;
+    std::vector<std::thread> workers_;
+    std::vector<NetSearcher> helpers_;
+    bool stale_ = true;
+    std::mutex mutex_;
+    std::condition_variable wake_, finished_;
+    const std::function<void(NetSearcher&, int)>* task_ = nullptr;
+    std::atomic<int> count_{0};
+    int done_ = 0;
+    std::atomic<int> next_{0};
+    long long generation_ = 0;
+    bool stopping_ = false;
+};
+
 // ai_step's status.
 enum Status : int { playing = 0, game_over = 1, line_cap_reached = 2, frame_limit = 3, failed = -1 };
 
@@ -203,7 +295,8 @@ struct Context {
     LiveAgent agent;
     std::vector<std::uint8_t> chunk;
     long long frames = 0;
-    int frame_cap = 150'000;  // the record games' frame cap (experiment008), capped play only
+    int frame_cap = 150'000;
+    std::unique_ptr<ThreadPool> pool;  // Test B  // the record games' frame cap (experiment008), capped play only
     int status = playing;
 };
 
@@ -245,6 +338,13 @@ EMSCRIPTEN_KEEPALIVE Context* ai_create(int start_level, int seed) {
 }
 
 EMSCRIPTEN_KEEPALIVE void ai_destroy(Context* ctx) { delete ctx; }
+
+// Test B: search with ``threads`` threads (1: none) from the next piece. Returns 1.
+EMSCRIPTEN_KEEPALIVE int ai_threads(Context* ctx, int threads) {
+    if (!ctx || threads < 1 || threads > 16) return 0;
+    ctx->pool = threads > 1 ? std::make_unique<ThreadPool>(threads) : nullptr;
+    return 1;
+}
 
 // Loads one network (fallgorithm's export bytes) into a slot. Returns 1, or 0 if the
 // bytes are not a value network.
@@ -302,8 +402,12 @@ EMSCRIPTEN_KEEPALIVE int ai_step(Context* ctx) {
             }
             // The piece about to be decided plays with the staged settings.
             ctx->active = ctx->pending;
-            ctx->agent.replace(make_searcher(ctx->nets, ctx->active, ctx->game.state().lines),
-                               ctx->active.interval, ctx->active.reaction);
+            NetSearcher searcher = make_searcher(ctx->nets, ctx->active, ctx->game.state().lines);
+            if (ctx->pool) {
+                searcher.set_pool(ctx->pool.get());
+                ctx->pool->reset();
+            }
+            ctx->agent.replace(searcher, ctx->active.interval, ctx->active.reaction);
             ctx->started = true;
             decided = true;
             ctx->status = stop_reason(*ctx);

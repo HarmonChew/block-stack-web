@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -52,6 +53,17 @@ inline double net_value(const ValueNetwork& net, int line_cap, const Columns& co
     return net_tetris_points *
            net_forward(net, columns, f.data(), band, line_cap - lines, drought, last);
 }
+
+class NetSearcher;
+
+// Test B (block-stack-arena, not fallgorithm): runs ``n`` independent tasks, each on a
+// searcher of its own that copies the calling one, and returns once all are done. The
+// caller combines the results in a fixed order, so the search's values do not change.
+struct SearchPool {
+    virtual ~SearchPool() = default;
+    virtual void run(const NetSearcher& master, int n,
+                     const std::function<void(NetSearcher&, int)>& task) = 0;
+};
 
 class NetSearcher {
     // A native-backed score and the shallow board value it is corrected against.
@@ -134,6 +146,14 @@ public:
         frontier_weight_ = weight;
     }
 
+    void set_pool(SearchPool* pool) { pool_ = pool; }
+    // A pool helper takes the calling searcher's per-search network choice.
+    void follow(const NetSearcher& master) {
+        use_late_ = master.use_late_;
+        use_mid_ = master.use_mid_;
+        use_lead_ = master.use_lead_;
+    }
+
     bool search(const Position& position, Choice& choice) {
         use_late_ = late_net_ != nullptr && position.lines >= late_from_lines_;
         use_mid_ = !use_late_ && mid_net_ != nullptr && position.lines >= mid_from_lines_;
@@ -157,6 +177,21 @@ public:
             }
         }
         const bool deep_commit = position.next_piece < 0 && level >= commit_level_;
+        const bool pooled = deep_commit && pool_ != nullptr;
+        if (pooled) {
+            totals_.assign(root_.placements.size(), 0.0);
+            pool_->run(*this, static_cast<int>(root_.placements.size()),
+                       [&](NetSearcher& helper, int order) {
+                const Reach& placement = root_.placements[order];
+                const Settled settled = settle(position.columns, position.piece,
+                                               placement.orientation, placement.x, placement.y);
+                const int lines = position.lines + settled.cleared;
+                double total = clear_reward(settled.cleared, lines, start);
+                total += helper.backup(settled.columns, lines, position.drought, position.piece,
+                                       start, position.double_killscreen, position.interval);
+                totals_[order] = total;
+            });
+        }
         int best = 0;
         double best_total = minus_infinity;
         for (int order = 0; order < static_cast<int>(root_.placements.size()); ++order) {
@@ -165,7 +200,9 @@ public:
                                            placement.orientation, placement.x, placement.y);
             const int lines = position.lines + settled.cleared;
             double total = clear_reward(settled.cleared, lines, start);
-            if (deep_commit) {
+            if (pooled) {
+                total = totals_[order];
+            } else if (deep_commit) {
                 // Experiment 026: the backup (expectimax over the next piece) instead of V.
                 // Same drought and last as the value call below: backup's drought counts
                 // ``last``, and the agent's drought already counts the current piece. backup
@@ -216,6 +253,13 @@ public:
         const int keep = k > 0 ? k : deep2_k_;
         const int level = level_for_lines(lines, start_level);
         double total = 0.0;
+        if (!frontier) {
+            for (int piece = 0; piece < piece_types; ++piece) {
+                total += backup2_term(columns, lines, drought, last, start_level,
+                                      double_killscreen, interval, keep, piece);
+            }
+            return total;
+        }
         for (int piece = 0; piece < piece_types; ++piece) {
             const double odds = last < 0 ? 1.0 / piece_types : nes_odds(last, piece);
             ply2_.run(columns, piece, Flight{}, gravity_period(level),
@@ -261,6 +305,81 @@ public:
         return total;
     }
 
+    // One piece's share of backup2 (no frontier): odds * best, or 0 if it has nowhere to
+    // go. ``keep`` is the resolved k. The caller checks the line cap.
+    double backup2_term(const Columns& columns, int lines, int drought, int last,
+                        int start_level, bool double_killscreen, int interval, int keep,
+                        int piece) {
+        const int level = level_for_lines(lines, start_level);
+        const double odds = last < 0 ? 1.0 / piece_types : nes_odds(last, piece);
+        ply2_.run(columns, piece, Flight{}, gravity_period(level),
+                  gravity_rows(level, double_killscreen), interval, false);
+        const int after_drought = next_drought(drought, piece);
+        children_.clear();
+        for (const Reach& placement : ply2_.placements) {
+            const Settled settled = settle(columns, piece, placement.orientation,
+                                           placement.x, placement.y);
+            const int after = lines + settled.cleared;
+            const double points = clear_reward(settled.cleared, after, start_level);
+            children_.push_back({points + value(settled.columns, after, after_drought,
+                                                piece, start_level),
+                                 points, settled.columns, after});
+        }
+        if (children_.empty()) {
+            return 0.0;
+        }
+        std::stable_sort(children_.begin(), children_.end(),
+                         [](const Deep2Child& a, const Deep2Child& b) {
+                             return a.first > b.first;
+                         });
+        const std::size_t kept = std::min(children_.size(), static_cast<std::size_t>(keep));
+        double best = minus_infinity;
+        for (std::size_t i = 0; i < kept; ++i) {
+            const Deep2Child& child = children_[i];
+            best = std::max(best, child.points +
+                                      backup(child.columns, child.lines, after_drought, piece,
+                                             start_level, double_killscreen, interval));
+        }
+        return odds * best;
+    }
+
+    // One piece's share of backup3. The caller checks the line cap.
+    double backup3_term(const Columns& columns, int lines, int drought, int last,
+                        int start_level, bool double_killscreen, int interval, int k, int k2,
+                        int piece) {
+        const int level = level_for_lines(lines, start_level);
+        const double odds = last < 0 ? 1.0 / piece_types : nes_odds(last, piece);
+        ply3_.run(columns, piece, Flight{}, gravity_period(level),
+                  gravity_rows(level, double_killscreen), interval, false);
+        const int after_drought = next_drought(drought, piece);
+        children3_.clear();
+        for (const Reach& placement : ply3_.placements) {
+            const Settled settled = settle(columns, piece, placement.orientation,
+                                           placement.x, placement.y);
+            const int after = lines + settled.cleared;
+            const double points = clear_reward(settled.cleared, after, start_level);
+            children3_.push_back({points + value(settled.columns, after, after_drought,
+                                                 piece, start_level),
+                                  points, settled.columns, after});
+        }
+        if (children3_.empty()) {
+            return 0.0;
+        }
+        std::stable_sort(children3_.begin(), children3_.end(),
+                         [](const Deep2Child& a, const Deep2Child& b) {
+                             return a.first > b.first;
+                         });
+        const std::size_t kept = std::min(children3_.size(), static_cast<std::size_t>(k));
+        double best = minus_infinity;
+        for (std::size_t i = 0; i < kept; ++i) {
+            const Deep2Child& child = children3_[i];
+            best = std::max(best, child.points +
+                            backup2(child.columns, child.lines, after_drought, piece,
+                                    start_level, double_killscreen, interval, k2));
+        }
+        return odds * best;
+    }
+
     // Experiment 035's search change (off unless set): at the levels ``from_level`` to
     // ``to_level`` (only where the 027 change is on too), the commit decision's best
     // ``roots`` placements by points + backup2 are rescored by points + ``backup3``, three
@@ -284,39 +403,10 @@ public:
         if (lines >= line_cap_) {
             return 0.0;
         }
-        const int level = level_for_lines(lines, start_level);
         double total = 0.0;
         for (int piece = 0; piece < piece_types; ++piece) {
-            const double odds = last < 0 ? 1.0 / piece_types : nes_odds(last, piece);
-            ply3_.run(columns, piece, Flight{}, gravity_period(level),
-                      gravity_rows(level, double_killscreen), interval, false);
-            const int after_drought = next_drought(drought, piece);
-            children3_.clear();
-            for (const Reach& placement : ply3_.placements) {
-                const Settled settled = settle(columns, piece, placement.orientation,
-                                               placement.x, placement.y);
-                const int after = lines + settled.cleared;
-                const double points = clear_reward(settled.cleared, after, start_level);
-                children3_.push_back({points + value(settled.columns, after, after_drought,
-                                                     piece, start_level),
-                                      points, settled.columns, after});
-            }
-            if (children3_.empty()) {
-                continue;
-            }
-            std::stable_sort(children3_.begin(), children3_.end(),
-                             [](const Deep2Child& a, const Deep2Child& b) {
-                                 return a.first > b.first;
-                             });
-            const std::size_t kept = std::min(children3_.size(), static_cast<std::size_t>(k));
-            double best = minus_infinity;
-            for (std::size_t i = 0; i < kept; ++i) {
-                const Deep2Child& child = children3_[i];
-                best = std::max(best, child.points +
-                                backup2(child.columns, child.lines, after_drought, piece,
-                                        start_level, double_killscreen, interval, k2));
-            }
-            total += odds * best;
+            total += backup3_term(columns, lines, drought, last, start_level, double_killscreen,
+                                  interval, k, k2, piece);
         }
         return total;
     }
@@ -478,16 +568,38 @@ private:
         Frontier* collect = use_frontier(position) && !deep3 ? &frontier : nullptr;
         std::vector<std::pair<double, std::size_t>> frontier_roots;
         rescored_.clear();
+        if (pool_ && !collect) {
+            terms_.assign(kept * piece_types, 0.0);
+            pool_->run(*this, static_cast<int>(kept * piece_types), [&](NetSearcher& helper, int t) {
+                const Reach& placement = root_.placements[roots_[t / piece_types].second];
+                const Settled settled = settle(position.columns, position.piece,
+                                               placement.orientation, placement.x, placement.y);
+                const int lines = position.lines + settled.cleared;
+                if (lines < line_cap_) {
+                    terms_[t] = helper.backup2_term(settled.columns, lines, position.drought,
+                                                    position.piece, start,
+                                                    position.double_killscreen,
+                                                    position.interval, deep2_k_,
+                                                    t % piece_types);
+                }
+            });
+        }
         for (std::size_t r = 0; r < kept; ++r) {
             const Reach& placement = root_.placements[roots_[r].second];
             const Settled settled = settle(position.columns, position.piece,
                                            placement.orientation, placement.x, placement.y);
             const int lines = position.lines + settled.cleared;
             const double points = clear_reward(settled.cleared, lines, start);
-            const double value_of = points +
-                                    backup2(settled.columns, lines, position.drought,
-                                            position.piece, start, position.double_killscreen,
-                                            position.interval, 0, collect);
+            double deeper = 0.0;
+            if (pool_ && !collect) {
+                for (int piece = 0; piece < piece_types; ++piece) {
+                    deeper += terms_[r * piece_types + piece];
+                }
+            } else {
+                deeper = backup2(settled.columns, lines, position.drought, position.piece, start,
+                                 position.double_killscreen, position.interval, 0, collect);
+            }
+            const double value_of = points + deeper;
             if (collect) {
                 frontier_roots.emplace_back(points, frontier.groups.size());
             }
@@ -527,15 +639,38 @@ private:
                                          static_cast<std::size_t>(deep3_roots_));
         best = rescored_[0].second;
         best_value = minus_infinity;
+        if (pool_) {
+            terms_.assign(top * piece_types, 0.0);
+            pool_->run(*this, static_cast<int>(top * piece_types), [&](NetSearcher& helper, int t) {
+                const Reach& placement = root_.placements[rescored_[t / piece_types].second];
+                const Settled settled = settle(position.columns, position.piece,
+                                               placement.orientation, placement.x, placement.y);
+                const int lines = position.lines + settled.cleared;
+                if (lines < line_cap_) {
+                    terms_[t] = helper.backup3_term(settled.columns, lines, position.drought,
+                                                    position.piece, start,
+                                                    position.double_killscreen,
+                                                    position.interval, deep3_k_, deep3_k2_,
+                                                    t % piece_types);
+                }
+            });
+        }
         for (std::size_t r = 0; r < top; ++r) {
             const Reach& placement = root_.placements[rescored_[r].second];
             const Settled settled = settle(position.columns, position.piece,
                                            placement.orientation, placement.x, placement.y);
             const int lines = position.lines + settled.cleared;
-            const double value_of = clear_reward(settled.cleared, lines, start) +
-                                    backup3(settled.columns, lines, position.drought,
-                                            position.piece, start, position.double_killscreen,
-                                            position.interval, deep3_k_, deep3_k2_);
+            double deeper = 0.0;
+            if (pool_) {
+                for (int piece = 0; piece < piece_types; ++piece) {
+                    deeper += terms_[r * piece_types + piece];
+                }
+            } else {
+                deeper = backup3(settled.columns, lines, position.drought, position.piece, start,
+                                 position.double_killscreen, position.interval, deep3_k_,
+                                 deep3_k2_);
+            }
+            const double value_of = clear_reward(settled.cleared, lines, start) + deeper;
             if (value_of > best_value) {
                 best_value = value_of;
                 best = rescored_[r].second;
@@ -751,6 +886,9 @@ private:
     int deep3_k_ = 0, deep3_k2_ = 0;
     std::vector<std::pair<double, int>> rescored_;
     std::vector<Deep2Child> children3_;
+    // Test B: the pool and its per-task results.
+    SearchPool* pool_ = nullptr;
+    std::vector<double> totals_, terms_;
 };
 
 }  // namespace fallgorithm

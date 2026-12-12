@@ -10,6 +10,10 @@
 // The rest of the network (net_layer2.cpp) is vendored unchanged; it never fuses.
 #include "net.hpp"
 
+#ifndef AI_NET_MODE
+#define AI_NET_MODE 0  // 0: std::fma, bit for bit with native (the shipped build)
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -73,9 +77,24 @@ inline void add_row(float* h, const float* row, float x, int n) {
         add_row_one(h, row, n);
         return;
     }
+#if AI_NET_MODE == 1
+    // Test A1: the fused product in double (exact: 24 x 24 bits fit in 53), one double
+    // rounding of the sum, then one to float. Equal to fma except in rare double-rounding
+    // ties.
+    const double dx = x;
+    for (int k = 0; k < n; ++k) {
+        h[k] = static_cast<float>(dx * row[k] + h[k]);
+    }
+#elif AI_NET_MODE == 2
+    // Test A2: unfused float multiply-add (two roundings), vectorized.
+    for (int k = 0; k < n; ++k) {
+        h[k] += x * row[k];
+    }
+#else
     for (int k = 0; k < n; ++k) {
         h[k] = std::fma(x, row[k], h[k]);
     }
+#endif
 }
 
 void start(const ValueNetwork& net, const Columns& columns, std::vector<float>& h) {
