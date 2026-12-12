@@ -265,6 +265,14 @@ kbd .px-icon { width: calc(var(--px) * 3); }
 .bot-option .meter i.on { background: var(--pa); }
 .bot-option.cur .meter i.on { background: var(--pb); }
 .bot-option small { grid-column: 1 / -1; }
+
+/* Live AI loading bar: pixel cells in the level's palette, the newest one lit. */
+.load { display: grid; gap: 8px; justify-items: start; }
+.load-cells { display: flex; gap: var(--px); padding: var(--px); background: var(--well); outline: var(--px) solid rgb(247 244 234 / 0.25); }
+.load-cells i { width: calc(var(--px) * 4); height: calc(var(--px) * 5); background: rgb(247 244 234 / 0.1); }
+.load-cells i.on { background: var(--pa); }
+.load-cells i.edge { background: var(--pb); }
+.load .label { margin: 0; font-variant-numeric: tabular-nums; }
 .bot-option.picked:not(.cur) { color: var(--ink); }
 .bot-option.picked:not(.cur)::before { opacity: 0.45; transform: none; }
 .medal { color: var(--pb); }

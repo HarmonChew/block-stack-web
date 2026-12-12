@@ -99,6 +99,8 @@ export class LiveSession {
   error = "";
   /** Threads the AI searches with (known once it is ready). */
   threads = 1;
+  /** Called while the networks download and the engine starts. */
+  onProgress: (loaded: number, total: number, stage: "download" | "engine") => void = () => undefined;
   /** The settings last sent, waiting for the next piece the AI decides. */
   staged: AiSettings;
   private readonly id = nextId++;
@@ -116,7 +118,8 @@ export class LiveSession {
       const onMessage = (event: MessageEvent) => {
         const message = event.data;
         if (message.id !== this.id || this.closed) return;
-        if (message.type === "ready") {
+        if (message.type === "progress") this.onProgress(message.loaded, message.total, message.stage);
+        else if (message.type === "ready") {
           this.threads = message.threads ?? 1;
           resolveReady();
         }

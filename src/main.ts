@@ -613,6 +613,25 @@ let shown = false;
 let starting = 0; // start() calls in flight, so a slow bot download cannot start twice
 let leadShown = "";
 
+// The Live AI start screen's loading bar: 20 pixel cells, then the stage in words.
+const LOAD_CELLS = 20;
+function showLoad(fraction: number, text: string): void {
+  const bar = $("live-load");
+  const cells = bar.querySelector(".load-cells")!;
+  if (cells.childElementCount !== LOAD_CELLS) {
+    cells.replaceChildren(...Array.from({ length: LOAD_CELLS }, () => document.createElement("i")));
+  }
+  const filled = Math.floor(fraction * LOAD_CELLS + 1e-9);
+  [...cells.children].forEach((cell, i) => {
+    cell.classList.toggle("on", i < filled);
+    cell.classList.toggle("edge", i === filled - 1 && filled < LOAD_CELLS);
+  });
+  bar.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
+  $("live-load-text").textContent = text;
+  bar.hidden = false;
+}
+const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
+
 async function start(next: Setup): Promise<void> {
   if (wiping) return;
   const token = ++starting;
@@ -625,8 +644,14 @@ async function start(next: Setup): Promise<void> {
   try {
     if (isLive) {
       $("live-start").textContent = "LOADING...";
+      showLoad(0, "DOWNLOADING NETWORKS");
       liveSession = new LiveSession(next.level, next.seed, resolve(liveChoice, live.lineCap));
+      liveSession.onProgress = (loaded, total, stage) => {
+        if (stage === "engine") showLoad(1, "STARTING ENGINE...");
+        else showLoad(loaded / total, `NETWORKS ${mb(loaded)} / ${mb(total)} MB`);
+      };
       await liveSession.start();
+      showLoad(1, `READY · ${liveSession.threads > 1 ? `${liveSession.threads} THREADS` : "1 THREAD"}`);
       created = await Match.create("live", next.level, next.seed, liveSession.feed, botName);
     } else {
       const inputs = bot ? await loadBotGame(next.level, bot.id, next.seed) : null;
@@ -634,6 +659,7 @@ async function start(next: Setup): Promise<void> {
     }
   } catch {
     liveSession?.close();
+    if (isLive) $("live-load").hidden = true;
     if (token === starting) {
       toast(isLive ? "Couldn't start the live AI. Check your connection and try again."
         : bot ? `Couldn't load ${bot.name}'s game. Check your connection and try again.`
@@ -642,6 +668,11 @@ async function start(next: Setup): Promise<void> {
     return;
   } finally {
     if (isLive) $("live-start").textContent = "START";
+  }
+  if (isLive) {
+    // Let READY show for a moment, then clear the bar behind the wipe.
+    await new Promise((done) => setTimeout(done, 350));
+    setTimeout(() => { $("live-load").hidden = true; }, 800);
   }
   if (token !== starting || wiping) {
     created.destroy();
