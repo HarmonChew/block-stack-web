@@ -3,7 +3,7 @@
 import createModule from "./engine/ai.mjs";
 import { FPS } from "./engine.ts";
 
-interface AiModule {
+export interface AiModule {
   HEAPU8: Uint8Array;
   HEAP32: Int32Array;
   HEAPU32: Uint32Array;
