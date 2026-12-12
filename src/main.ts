@@ -540,7 +540,8 @@ function updateLiveReadout(m: Match): void {
   else if (!on) text = "LOADING NETWORKS...";
   else {
     const depth = DEPTHS.find((d) => d.depth === on.info.depth)!.name;
-    text = `${Math.round(on.ms)} MS THIS PIECE · ${depth} · ${on.info.brain.toUpperCase()}`;
+    const threads = session.threads > 1 ? `${session.threads} THREADS` : "1 THREAD";
+    text = `${Math.round(on.ms)} MS THIS PIECE · ${depth} · ${on.info.brain.toUpperCase()} · ${threads}`;
   }
   if (session.pending(m.frame)) text += " · CHANGE ON NEXT PIECE";
   if (text !== readoutShown) {

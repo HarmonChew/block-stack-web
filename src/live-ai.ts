@@ -97,6 +97,8 @@ export class LiveSession {
   /** Why the AI stopped (STATUS), once it has. */
   status: number = STATUS.playing;
   error = "";
+  /** Threads the AI searches with (known once it is ready). */
+  threads = 1;
   /** The settings last sent, waiting for the next piece the AI decides. */
   staged: AiSettings;
   private readonly id = nextId++;
@@ -114,7 +116,10 @@ export class LiveSession {
       const onMessage = (event: MessageEvent) => {
         const message = event.data;
         if (message.id !== this.id || this.closed) return;
-        if (message.type === "ready") resolveReady();
+        if (message.type === "ready") {
+          this.threads = message.threads ?? 1;
+          resolveReady();
+        }
         else if (message.type === "chunk") this.receive(message);
         else if (message.type === "error") {
           this.error = message.message;

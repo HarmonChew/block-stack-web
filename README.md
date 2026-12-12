@@ -50,14 +50,19 @@ Everything runs in the browser. The server only serves static files.
   amount of work.
 - **Live AI** is the one mode that runs the AI itself. `wasm/ai.cpp` (the engine
   plus fallgorithm's search, vendored in `ai/`, see `ai/VENDORED.md`) is built by
-  `wasm/build-ai.sh` into `src/engine/ai.mjs`, which a Web Worker
-  (`src/ai-worker.ts`) loads with the five networks in `public/ai/` (1.8 MB,
-  fetched only when Live AI starts). The worker plays a piece at a time, one piece
-  ahead of the screen, and the page replays its inputs on its own engine like a
-  recording (`src/live-ai.ts`). At the record settings it plays the native record
-  agents' games input for input (`npm run ai-parity`). The record search costs a
-  few hundred milliseconds a piece, so past level 29 it can fall behind real time;
-  the board then waits and the screen says THINKING.
+  `wasm/build-ai.sh` into two builds: `src/engine/ai-mt.js` splits the search over
+  worker threads, and `src/engine/ai.mjs` is the one-thread fallback. A Web Worker
+  (`src/ai-worker.ts`) loads one of them with the five networks in `public/ai/`
+  (1.8 MB, fetched only when Live AI starts). Threads need SharedArrayBuffer, so the
+  page is served cross-origin isolated (COOP/COEP headers in `nginx.conf` and
+  `vite.config.ts`); without that it uses one thread. The Live AI readout shows
+  which. The threads never change a move. Both builds add up the first network layer
+  in plain float (fallgorithm experiment 059), about twice as fast as the bit-exact
+  fused version; that matched the native record agents' games input for input in
+  every game checked (`npm run ai-parity`), but is not guaranteed to. The worker
+  plays a piece at a time, one piece ahead of the screen, and the page replays its
+  inputs on its own engine like a recording (`src/live-ai.ts`). If the search falls
+  behind real time, the board waits and the screen says THINKING.
 - `public/bots/index.json` lists the bots, seeds and each game's final score and
   state hash. `public/bots/stats.json` holds the typical times and scores shown
   on the menu.

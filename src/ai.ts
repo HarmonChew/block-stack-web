@@ -1,6 +1,5 @@
 // Fallgorithm's live AI (WebAssembly, built by wasm/build-ai.sh) as a small TS API.
 // Used by the Live AI worker (src/ai-worker.ts) and by the parity tools under Node.
-import createModule from "./engine/ai.mjs";
 import { FPS } from "./engine.ts";
 
 export interface AiModule {
@@ -20,6 +19,7 @@ export interface AiModule {
   _ai_score(ctx: number): number;
   _ai_hash(ctx: number, out: number): void;
   _ai_frames(ctx: number): number;
+  _ai_threads(ctx: number, threads: number): number;
 }
 
 /** The network files, in ai_load_net's slot order. */
@@ -62,11 +62,30 @@ export interface AiInfo {
   level: number;
 }
 
-let loading: Promise<AiModule> | null = null;
+/** Threads for the search here: one without cross-origin isolation (no SharedArrayBuffer),
+ * else the cores less one for the page, up to 8. The threaded build's pthread pool
+ * (wasm/build-ai.sh) is sized by the same rule. */
+export function aiThreads(): number {
+  if (!(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) return 1;
+  const cores = globalThis.navigator?.hardwareConcurrency ?? 2;
+  return Math.max(1, Math.min(cores - 1, 8));
+}
 
-export function loadAi(): Promise<AiModule> {
-  loading ??= createModule() as Promise<AiModule>;
-  return loading;
+const loading = new Map<boolean, Promise<AiModule>>();
+
+/** The one-thread build, or the threaded one (src/engine/ai-mt.js). */
+export function loadAi(threaded = false): Promise<AiModule> {
+  let module = loading.get(threaded);
+  if (!module) {
+    // The threaded build starts its threads as workers running its own file. Vite's
+    // rewrite of that self-reference points at a file it never emits, so pass the URL.
+    module = threaded
+      ? import("./engine/ai-mt.js").then(({ default: create }) =>
+          create({ mainScriptUrlOrBlob: new URL("./engine/ai-mt.js", import.meta.url).href }) as Promise<AiModule>)
+      : import("./engine/ai.mjs").then(({ default: create }) => create() as Promise<AiModule>);
+    loading.set(threaded, module);
+  }
+  return module;
 }
 
 export class LiveAi {
@@ -74,10 +93,12 @@ export class LiveAi {
   private readonly handle: number;
   private readonly scratch: number;
 
-  constructor(mod: AiModule, startLevel: number, seed: number, nets: Uint8Array[]) {
+  /** `threads` above 1 needs the threaded build. */
+  constructor(mod: AiModule, startLevel: number, seed: number, nets: Uint8Array[], threads = 1) {
     this.mod = mod;
     this.handle = mod._ai_create(startLevel, seed);
     if (!this.handle) throw new Error(`bad game: level ${startLevel}, seed ${seed}`);
+    if (threads > 1 && !mod._ai_threads(this.handle, threads)) throw new Error(`bad thread count ${threads}`);
     this.scratch = mod._malloc(64);
     nets.forEach((bytes, slot) => {
       const pointer = mod._malloc(bytes.length);

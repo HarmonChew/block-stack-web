@@ -1,12 +1,15 @@
 // The Live AI worker: runs Fallgorithm's search (src/engine/ai.mjs) off the main thread,
 // one piece per request, so the page keeps drawing at 60 fps while it thinks.
 //
-// in:  {type: "start", id, base, level, seed, settings} -> {type: "ready", id}
+// in:  {type: "start", id, base, level, seed, settings} -> {type: "ready", id, threads}
 //      {type: "settings", settings}  (staged for the next piece the AI decides)
 //      {type: "more", id}            -> {type: "chunk", id, masks, ms, info, status}
 //      {type: "stop"}
 //      any failure                   -> {type: "error", id, message}
-import { type AiSettings, LiveAi, NET_FILES, loadAi } from "./ai.ts";
+import { type AiSettings, LiveAi, NET_FILES, aiThreads, loadAi } from "./ai.ts";
+
+// Split the search over worker threads where the page allows it (cross-origin isolated).
+const threads = aiThreads();
 
 let nets: Promise<Uint8Array[]> | null = null;
 let ai: LiveAi | null = null;
@@ -34,11 +37,11 @@ self.onmessage = async (event: MessageEvent<Message>) => {
       current = message.id;
       ai?.destroy();
       ai = null;
-      const [mod, loaded] = await Promise.all([loadAi(), nets ??= fetchNets(message.base)]);
+      const [mod, loaded] = await Promise.all([loadAi(threads > 1), nets ??= fetchNets(message.base)]);
       if (message.id !== current) return; // a newer game started meanwhile
-      ai = new LiveAi(mod, message.level, message.seed, loaded);
+      ai = new LiveAi(mod, message.level, message.seed, loaded, threads);
       ai.configure(message.settings);
-      postMessage({ type: "ready", id });
+      postMessage({ type: "ready", id, threads });
     } else if (message.type === "settings") {
       ai?.configure(message.settings);
     } else if (message.type === "more") {
